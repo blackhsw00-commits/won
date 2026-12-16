@@ -1,0 +1,700 @@
+============================================================
+AUTO - SAVE AS (NAVISWORKS 2023 ADD-IN) 코드 및 사용 가이드
+============================================================
+
+[목차]
+1. 프로그램 개요
+2. 최초 설치 (프로젝트 생성 ~ 빌드 ~ 자동 복사)
+3. 폴더 구조
+4. 전체 코드 (AutoSaveAsPlugin.cs)
+5. Excel 형식
+6. 사용 방법
+7. 코드 수정 후 재설치(재배포) 방법
+8. 다른 PC 설치 / 삭제 방법
+9. 문제 해결
+10. 미검증 항목
+
+
+============================================================
+1. 프로그램 개요
+============================================================
+
+- 이름: Auto - Save As
+- 대상: Autodesk Navisworks 2023 (Manage 기준)
+- 기능: Excel 목록을 읽어 NWF/NWD 원본 파일을 지정한 이름,
+        경로, 형식으로 일괄 저장
+- 개발 환경: Visual Studio 2022, C#, .NET Framework 4.8, x64
+- 로그: Excel F열에 파일별 결과 자동 기록 (실행 시 초기화)
+
+
+============================================================
+2. 최초 설치
+============================================================
+
+[2-1. 프로젝트 생성]
+
+1) Visual Studio 2022 실행 -> 새 프로젝트 만들기
+2) 클래스 라이브러리(.NET Framework) (C#) 선택 -> 다음
+   - 템플릿이 없으면: Visual Studio Installer -> 수정 ->
+     워크로드 ".NET 데스크톱 개발" 체크 -> 설치
+3) 프로젝트 이름: AutoSaveAs
+4) 프레임워크: .NET Framework 4.8 -> 만들기
+   - 4.8이 없으면: Installer -> 개별 구성 요소 ->
+     ".NET Framework 4.8 SDK", ".NET Framework 4.8 대상 팩" 설치
+
+[2-2. 파일 정리]
+
+1) 솔루션 탐색기 -> Class1.cs 삭제
+2) 프로젝트 우클릭 -> 추가 -> 새 항목 -> 클래스 ->
+   이름 AutoSaveAsPlugin.cs
+3) 내용 전체 삭제 후 4번 항목의 코드 전체 붙여넣기
+4) AutoSaveAs.csproj, Properties\AssemblyInfo.cs는
+   자동 생성되므로 직접 만들지 않음
+
+[2-3. 참조 추가]
+
+1) 프로젝트 -> 참조 우클릭 -> 참조 추가 -> 찾아보기
+   C:\Program Files\Autodesk\Navisworks Manage 2023\Autodesk.Navisworks.Api.dll
+2) 추가된 Autodesk.Navisworks.Api 클릭 -> 속성 창 ->
+   로컬 복사 = False
+3) 참조 추가 -> 어셈블리 -> 프레임워크 ->
+   Microsoft.CSharp, System.Windows.Forms, System.Drawing 체크
+
+[2-4. x64 설정]
+
+1) 상단 플랫폼 드롭다운 -> 구성 관리자 ->
+   활성 솔루션 플랫폼 -> 새로 만들기 -> x64
+2) 구성 Release, 플랫폼 x64 선택
+3) 프로젝트 우클릭 -> 속성 -> 빌드 ->
+   플랫폼 대상 x64, 32비트 선호 체크 해제
+
+[2-5. 빌드 후 자동 복사 설정]
+
+1) 프로젝트 우클릭 -> 속성 -> 빌드 이벤트 ->
+   "빌드 후 이벤트 명령줄"에 아래 두 줄 붙여넣기
+
+if not exist "C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs" mkdir "C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs"
+copy /Y "$(TargetPath)" "C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs\AutoSaveAs.dll"
+
+2) "빌드 후 이벤트 실행" -> "빌드에 성공할 때" 선택
+3) Visual Studio를 관리자 권한으로 실행
+   (Program Files 쓰기 권한 필요)
+4) Simulate 에디션이면 경로의
+   "Navisworks Manage 2023"을 "Navisworks Simulate 2023"으로 변경
+
+[2-6. 빌드 및 실행]
+
+1) Navisworks 종료
+2) 빌드 -> 솔루션 빌드 (출력 창에 복사 오류 없는지 확인)
+3) Navisworks 실행
+4) 리본 Add-Ins 탭 -> 외부(External) 패널 -> Auto - Save As
+
+
+============================================================
+3. 폴더 구조
+============================================================
+
+[개발 PC]
+
+AutoSaveAs (솔루션)
+ └─ AutoSaveAs (프로젝트)
+     ├─ AutoSaveAs.csproj          (자동 생성)
+     ├─ AutoSaveAsPlugin.cs        (작성 대상, 4번 코드)
+     ├─ Properties
+     │   └─ AssemblyInfo.cs        (자동 생성)
+     ├─ 참조
+     │   ├─ Autodesk.Navisworks.Api
+     │   ├─ Microsoft.CSharp
+     │   ├─ System.Windows.Forms
+     │   └─ System.Drawing
+     └─ bin\x64\Release\AutoSaveAs.dll   (빌드 결과)
+
+[Navisworks 설치 PC]
+
+C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\
+ └─ AutoSaveAs
+     └─ AutoSaveAs.dll
+
+* 폴더명과 DLL 파일명이 동일해야 로드됨
+
+
+============================================================
+4. 전체 코드 (AutoSaveAsPlugin.cs)
+============================================================
+
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Autodesk.Navisworks.Api;
+using Autodesk.Navisworks.Api.Plugins;
+
+namespace AutoSaveAs
+{
+    [Plugin("AutoSaveAsPlugin", "ASAS",
+        DisplayName = "Auto - Save As",
+        ToolTip = "Excel 목록을 읽어 Navisworks 파일을 일괄 저장합니다.")]
+    [AddInPlugin(AddInLocation.AddIn)]
+    public class AutoSaveAsPlugin : AddInPlugin
+    {
+        private const string StSuccess = "성공";
+        private const string StSkip = "건너뜀";
+        private const string StFail = "실패";
+
+        private sealed class RowResult
+        {
+            public string Status;
+            public string Message;
+            public RowResult(string status, string message)
+            {
+                Status = status;
+                Message = message;
+            }
+        }
+
+        public override int Execute(params string[] parameters)
+        {
+            try
+            {
+                if (Autodesk.Navisworks.Api.Application.ActiveDocument == null)
+                {
+                    MessageBox.Show("Navisworks 문서를 사용할 수 없습니다.",
+                        "Auto - Save As", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return 1;
+                }
+
+                using (OpenFileDialog dialog = new OpenFileDialog())
+                {
+                    dialog.Title = "작업할 Excel 파일 선택";
+                    dialog.Filter = "Excel 파일 (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls";
+                    dialog.Multiselect = false;
+
+                    if (dialog.ShowDialog() != DialogResult.OK)
+                        return 0;
+
+                    return RunBatch(dialog.FileName);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.ToString(), "Auto - Save As 오류",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+
+        private int RunBatch(string excelPath)
+        {
+            dynamic excel = null;
+            dynamic workbook = null;
+            dynamic sheet = null;
+
+            int success = 0;
+            int skip = 0;
+            int fail = 0;
+            int total = 0;
+
+            try
+            {
+                Type excelType = Type.GetTypeFromProgID("Excel.Application");
+                if (excelType == null)
+                    throw new Exception("Microsoft Excel을 찾을 수 없습니다.");
+
+                excel = Activator.CreateInstance(excelType);
+                excel.Visible = false;
+                excel.DisplayAlerts = false;
+
+                workbook = excel.Workbooks.Open(excelPath);
+
+                if ((bool)workbook.ReadOnly)
+                    throw new Exception("Excel 파일이 읽기 전용입니다. 다른 프로그램에서 열려 있는지 확인하세요.");
+
+                sheet = workbook.Worksheets[1];
+
+                int lastRow = GetLastRow(sheet);
+                if (lastRow < 2)
+                {
+                    MessageBox.Show("처리할 데이터가 없습니다.", "Auto - Save As",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 0;
+                }
+
+                total = lastRow - 1;
+
+                sheet.Range["F2", "F" + lastRow].ClearContents();
+                sheet.Cells[1, 6].Value2 = "로그";
+                workbook.Save();
+
+                using (ProgressForm progress = new ProgressForm(total))
+                {
+                    progress.Show();
+                    progress.Refresh();
+
+                    for (int row = 2; row <= lastRow; row++)
+                    {
+                        int index = row - 1;
+                        string sourceName = ReadCell(sheet, row, 3);
+
+                        progress.SetProgress(index - 1, total,
+                            "처리 중: " + (sourceName == "" ? "(빈 행)" : sourceName));
+                        System.Windows.Forms.Application.DoEvents();
+
+                        RowResult result;
+                        try
+                        {
+                            result = ProcessRow(sheet, row);
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            result = new RowResult(StFail, "저장 권한 없음");
+                        }
+                        catch (Exception ex)
+                        {
+                            result = new RowResult(StFail, ex.Message);
+                        }
+
+                        if (result.Status == StSuccess) success++;
+                        else if (result.Status == StSkip) skip++;
+                        else fail++;
+
+                        WriteLog(sheet, workbook, row, MakeLog(result.Status, result.Message));
+                        progress.SetProgress(index, total, "처리 완료: " + index + " / " + total);
+                        System.Windows.Forms.Application.DoEvents();
+                    }
+
+                    progress.SetDone("작업 완료 - 성공 " + success +
+                        " / 건너뜀 " + skip + " / 실패 " + fail);
+                    System.Threading.Thread.Sleep(500);
+                }
+
+                MessageBox.Show(
+                    "Auto - Save As 작업이 완료되었습니다.\n\n" +
+                    "전체 행: " + total + "\n" +
+                    "성공: " + success + "\n" +
+                    "건너뜀: " + skip + "\n" +
+                    "실패: " + fail + "\n\n" +
+                    "상세 결과는 Excel F열을 확인하세요.",
+                    "작업 완료", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                return fail > 0 ? 1 : 0;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("작업 중 오류가 발생했습니다.\n\n" + ex,
+                    "Auto - Save As", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+            finally
+            {
+                try { if (workbook != null) workbook.Close(true); } catch { }
+                try { if (excel != null) excel.Quit(); } catch { }
+
+                ReleaseCom(sheet);
+                ReleaseCom(workbook);
+                ReleaseCom(excel);
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+
+        private RowResult ProcessRow(dynamic sheet, int row)
+        {
+            string outputName = ReadCell(sheet, row, 1);
+            string outputDirectory = ReadCell(sheet, row, 2);
+            string sourceName = ReadCell(sheet, row, 3);
+            string sourceDirectory = ReadCell(sheet, row, 4);
+            string format = ReadCell(sheet, row, 5);
+
+            if (sourceName == "")
+                return new RowResult(StSkip, "원본 파일 이름이 비어 있음");
+
+            string sourcePath = BuildPath(sourceDirectory, sourceName);
+
+            if (!File.Exists(sourcePath))
+                return new RowResult(StSkip, "원본 파일 없음: " + sourcePath);
+
+            string sourceExt = Path.GetExtension(sourcePath).ToLowerInvariant();
+            if (sourceExt != ".nwf" && sourceExt != ".nwd")
+                return new RowResult(StSkip, "지원하지 않는 원본 형식: " + sourceExt);
+
+            if (outputName == "")
+                return new RowResult(StFail, "저장할 파일 이름이 비어 있음");
+
+            if (outputDirectory == "")
+                return new RowResult(StFail, "저장 경로가 비어 있음");
+
+            string normalized = NormalizeFormat(format);
+            string outputExt = GetOutputExtension(normalized, sourceExt, outputName);
+
+            if (outputExt == null)
+            {
+                if (normalized == "ALLFILES(*.*)")
+                    return new RowResult(StFail, "저장 형식 오류 - All Files 선택 시 A열에 .nwd 또는 .nwf 확장자 필요");
+
+                return new RowResult(StFail, "저장 형식 오류 - " + format);
+            }
+
+            if (!Directory.Exists(outputDirectory))
+                Directory.CreateDirectory(outputDirectory);
+
+            string finalPath = Path.GetFullPath(Path.Combine(
+                outputDirectory, EnsureExtension(outputName, outputExt)));
+
+            if (string.Equals(Path.GetFullPath(sourcePath), finalPath,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                return new RowResult(StFail, "원본 파일과 저장 파일의 경로가 같음");
+            }
+
+            bool overwritten = File.Exists(finalPath);
+
+            Document document = Autodesk.Navisworks.Api.Application.ActiveDocument;
+
+            if (!document.TryOpenFile(sourcePath))
+                return new RowResult(StFail, "Navisworks에서 원본 파일을 열지 못함");
+
+            document = Autodesk.Navisworks.Api.Application.ActiveDocument;
+
+            if (normalized.EndsWith("(2015)"))
+                document.SaveFile(finalPath, DocumentFileVersion.Navisworks2015);
+            else
+                document.SaveFile(finalPath);
+
+            if (!File.Exists(finalPath))
+                return new RowResult(StFail, "저장 후 결과 파일이 생성되지 않음");
+
+            return overwritten
+                ? new RowResult(StSuccess, "기존 파일 덮어쓰기 완료: " + finalPath)
+                : new RowResult(StSuccess, "저장 완료: " + finalPath);
+        }
+
+        private static int GetLastRow(dynamic sheet)
+        {
+            int last = 1;
+
+            for (int col = 1; col <= 5; col++)
+            {
+                dynamic cell = sheet.Cells[sheet.Rows.Count, col].End(-4162);
+                int r = (int)cell.Row;
+                ReleaseCom(cell);
+
+                if (r > last) last = r;
+            }
+
+            return last;
+        }
+
+        private static string NormalizeFormat(string format)
+        {
+            string s = (format ?? "").Replace(" ", "").Trim().ToUpperInvariant();
+            if (s == "빈칸") s = "";
+            return s;
+        }
+
+        private static string GetOutputExtension(
+            string normalized, string sourceExt, string outputName)
+        {
+            switch (normalized)
+            {
+                case "":
+                    return sourceExt;
+                case "NWD":
+                case "NWD(2015)":
+                    return ".nwd";
+                case "NWF":
+                case "NWF(2015)":
+                    return ".nwf";
+                case "ALLFILES(*.*)":
+                    string ext = Path.GetExtension(outputName).ToLowerInvariant();
+                    if (ext == ".nwd" || ext == ".nwf") return ext;
+                    return null;
+                default:
+                    return null;
+            }
+        }
+
+        private static string EnsureExtension(string fileName, string extension)
+        {
+            string current = Path.GetExtension(fileName).ToLowerInvariant();
+
+            if (current == extension)
+                return fileName;
+
+            if (current == ".nwd" || current == ".nwf")
+                return Path.GetFileNameWithoutExtension(fileName) + extension;
+
+            return fileName + extension;
+        }
+
+        private static string BuildPath(string directory, string fileName)
+        {
+            if (Path.IsPathRooted(fileName))
+                return Path.GetFullPath(fileName);
+
+            return Path.GetFullPath(Path.Combine(directory ?? "", fileName));
+        }
+
+        private static string ReadCell(dynamic sheet, int row, int column)
+        {
+            object value = sheet.Cells[row, column].Value2;
+            return value == null ? "" : Convert.ToString(value).Trim();
+        }
+
+        private static string MakeLog(string status, string message)
+        {
+            return "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] "
+                + status + " - " + message;
+        }
+
+        private static void WriteLog(dynamic sheet, dynamic workbook, int row, string log)
+        {
+            sheet.Cells[row, 6].Value2 = log;
+            workbook.Save();
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            if (obj != null && Marshal.IsComObject(obj))
+            {
+                try { Marshal.FinalReleaseComObject(obj); }
+                catch { }
+            }
+        }
+    }
+
+    public class ProgressForm : System.Windows.Forms.Form
+    {
+        private readonly System.Windows.Forms.ProgressBar _bar;
+        private readonly System.Windows.Forms.Label _count;
+        private readonly System.Windows.Forms.Label _status;
+
+        public ProgressForm(int total)
+        {
+            Text = "Auto - Save As 진행 상황";
+            Width = 480;
+            Height = 160;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ControlBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+
+            _count = new System.Windows.Forms.Label();
+            _count.Left = 20;
+            _count.Top = 15;
+            _count.Width = 420;
+            _count.Height = 25;
+            _count.Text = "0 / " + total + " (0%)";
+
+            _bar = new System.Windows.Forms.ProgressBar();
+            _bar.Left = 20;
+            _bar.Top = 45;
+            _bar.Width = 420;
+            _bar.Height = 25;
+            _bar.Minimum = 0;
+            _bar.Maximum = 100;
+
+            _status = new System.Windows.Forms.Label();
+            _status.Left = 20;
+            _status.Top = 80;
+            _status.Width = 420;
+            _status.Height = 30;
+            _status.Text = "작업 준비 중...";
+
+            Controls.Add(_count);
+            Controls.Add(_bar);
+            Controls.Add(_status);
+        }
+
+        public void SetProgress(int completed, int total, string status)
+        {
+            int percent = total == 0 ? 100 : (int)((double)completed / total * 100.0);
+            if (percent < 0) percent = 0;
+            if (percent > 100) percent = 100;
+
+            _bar.Value = percent;
+            _count.Text = completed + " / " + total + " (" + percent + "%)";
+            _status.Text = status;
+            Refresh();
+        }
+
+        public void SetDone(string message)
+        {
+            _bar.Value = 100;
+            _status.Text = message;
+            Refresh();
+        }
+    }
+}
+
+
+============================================================
+5. Excel 형식
+============================================================
+
+- 파일 형식: .xlsx, .xlsm, .xls
+- 사용 시트: 첫 번째 시트만
+- 1행: 제목 행 (F1만 코드가 "로그"로 기록)
+- 2행부터: 데이터 (한 행 = 파일 1개)
+
+열 구성 (순서 고정)
+
+A열: 저장할 파일 이름
+B열: 저장할 파일 경로
+C열: 원본 파일 이름 (확장자 필수)
+D열: 원본 파일 경로
+E열: 저장 형식
+F열: 작업 결과 로그 (입력 금지, 자동 기록)
+
+입력 규칙
+
+A열: 확장자 생략 가능 (결과1 또는 결과1.nwd)
+     사용 불가 문자: \ / : * ? " < > |
+B열: 폴더 경로 (없는 폴더는 자동 생성)
+C열: 예) 원본1.nwf
+D열: 예) D:\원본
+E열: NWD (2015) / NWD / NWF (2015) / NWF /
+     All Files (*.*) / 빈칸
+     - All Files (*.*): A열에 .nwd 또는 .nwf 직접 입력 필수
+     - 빈칸 또는 "빈칸" 입력: 원본 형식 유지
+     - A열 확장자가 E열 형식과 다르면 E열 기준으로 변경
+
+예시
+
+     A          B         C          D         E
+1  저장이름   저장경로  원본이름   원본경로  형식       로그
+2  결과1      D:\결과   원본1.nwf  D:\원본   NWD
+3  결과2.nwf  D:\결과   원본2.nwd  D:\원본   NWF
+4  결과3.nwd  D:\결과   원본3.nwf  D:\원본   All Files (*.*)
+5  결과4      D:\결과   원본4.nwf  D:\원본   (빈칸)
+
+로그 형식
+
+[2026-12-14 21:00:00] 성공 - 저장 완료: 경로
+[2026-12-14 21:00:00] 성공 - 기존 파일 덮어쓰기 완료: 경로
+[2026-12-14 21:00:00] 건너뜀 - 원본 파일 없음: 경로
+[2026-12-14 21:00:00] 실패 - 사유
+
+
+============================================================
+6. 사용 방법
+============================================================
+
+1) Excel 파일 작성 후 저장, 반드시 닫기
+2) Navisworks 2023 실행 (아무 문서나 열린 상태)
+3) Add-Ins 탭 -> 외부 -> Auto - Save As 클릭
+4) Excel 파일 선택
+5) 진행률 창에서 처리 상황 확인
+6) 완료 메시지 확인 (전체/성공/건너뜀/실패)
+7) Excel 파일 열어 F열 로그 확인
+
+주의
+
+- 실행 중 Navisworks 창 조작 금지
+- 작업 후 Navisworks에는 마지막으로 연 원본 파일이 열려 있음
+- 운영 파일 대량 실행 전, 소량(2~3건)으로 먼저 테스트
+
+
+============================================================
+7. 코드 수정 후 재설치(재배포) 방법
+============================================================
+
+자동 복사 설정(2-5) 완료 상태 기준
+
+1) Navisworks 완전 종료
+   (작업 관리자에서 Roamer.exe 없는지 확인)
+2) Visual Studio를 관리자 권한으로 실행
+3) AutoSaveAsPlugin.cs 수정
+4) 구성 Release / x64 확인 -> 빌드 -> 솔루션 빌드
+5) 출력 창에서 오류 없는지 확인
+6) Navisworks 실행 -> 동작 확인
+
+수동 복사가 필요한 경우
+
+1) Navisworks 종료
+2) 아래 파일을
+   프로젝트폴더\bin\x64\Release\AutoSaveAs.dll
+   아래 경로에 덮어쓰기
+   C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs\AutoSaveAs.dll
+3) DLL 우클릭 -> 속성 -> "차단 해제" 체크 (표시되는 경우)
+4) Navisworks 실행
+
+
+============================================================
+8. 다른 PC 설치 / 삭제 방법
+============================================================
+
+[다른 PC 설치]
+
+필요 조건: Navisworks 2023, Microsoft Excel 설치
+
+1) AutoSaveAs.dll 파일 복사 (USB 등)
+2) 대상 PC에서 아래 폴더 생성
+   C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs
+3) DLL을 위 폴더에 넣기
+4) DLL 우클릭 -> 속성 -> "차단 해제" 체크
+5) Navisworks 재시작
+
+[삭제]
+
+1) Navisworks 종료
+2) 아래 폴더 삭제
+   C:\Program Files\Autodesk\Navisworks Manage 2023\Plugins\AutoSaveAs
+
+
+============================================================
+9. 문제 해결
+============================================================
+
+[Add-Ins 탭에 항목이 없음]
+- 폴더 구조 확인: Plugins\AutoSaveAs\AutoSaveAs.dll
+  (폴더명 = DLL명)
+- DLL 속성 -> 차단 해제
+- Navisworks 완전 종료 후 재시작
+- 에디션 폴더 확인 (Manage / Simulate)
+- 코드에 [AddInPlugin(AddInLocation.AddIn)] 있는지 확인
+- 빌드 구성 x64 확인
+
+[빌드 후 복사 실패]
+- Visual Studio 관리자 권한 실행 여부
+- Navisworks 종료 여부 (실행 중이면 DLL 잠김)
+- 에디션 경로 확인
+
+[컴파일 오류]
+- TryOpenFile / AddInLocation / DocumentFileVersion 오류:
+  Autodesk.Navisworks.Api.dll 참조가 2023 설치 폴더의
+  DLL인지 확인, 오류 메시지 전문 확인
+
+[파일 이름이 이상하게 저장됨 (~asas_...)]
+- 이전 버전(임시 파일 방식) 코드의 잔재
+- 4번 코드로 교체 -> 재빌드 -> 결과 폴더의 ~asas_ 파일 삭제
+
+[Excel 관련 오류]
+- Excel 파일이 열려 있거나 읽기 전용
+- Microsoft Excel 미설치
+- 작업 관리자에서 EXCEL.EXE 잔류 프로세스 종료
+
+[F열 로그가 모두 "건너뜀"]
+- C열(원본 이름), D열(원본 경로) 입력 확인
+- 원본 확장자가 .nwf / .nwd 인지 확인
+
+
+============================================================
+10. 미검증 항목
+============================================================
+
+실제 Navisworks 2023 환경에서 다음 항목은 검증 전 상태이다.
+운영 파일 대량 실행 전 소량 테스트 필수.
+
+1) Document.TryOpenFile() 동작 (컴파일/실행)
+2) Document.SaveFile(경로) 의 NWD/NWF 확장자별 저장
+3) Document.SaveFile(경로, DocumentFileVersion.Navisworks2015)
+   로 2015 버전 NWD/NWF 저장 여부
+4) 기존 파일 덮어쓰기 동작
+5) 원본 파일에서 누락 참조 등으로 Navisworks 대화상자가
+   표시될 경우 작업 중단 가능성
+
+============================================================
+END
+============================================================
