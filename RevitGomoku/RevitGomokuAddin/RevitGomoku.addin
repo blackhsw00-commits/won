@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>RevitGomoku</Name>
+    <Assembly>C:\여기를\실제경로로\RevitGomoku\RevitGomokuAddin\bin\x64\Debug\RevitGomokuAddin.dll</Assembly>
+    <AddInId>7e0d0061-7793-43d4-9406-e06c225ac271</AddInId>
+    <FullClassName>RevitGomokuAddin.App</FullClassName>
+    <VendorId>GOMK</VendorId>
+    <VendorDescription>RevitGomoku</VendorDescription>
+  </AddIn>
+</RevitAddIns>
