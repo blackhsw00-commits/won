@@ -1,0 +1,1101 @@
+'==================== [1] 표준 모듈 (모듈 이름: modSudoku) ====================
+Option Explicit
+
+Public Const SH_NAME As String = "스도쿠"
+Private Const DATA_DIR As String = "C:\SudokuData\"
+Private Const REC_FILE As String = "clear_records.csv"
+Private Const TEST_FILE As String = "answer_test_log.csv"
+Private Const R0 As Long = 4
+Private Const C0 As Long = 2
+Private Const MAX_PAUSE As Long = 3
+
+Private cur(0 To 80) As Long
+Private ans(0 To 80) As Long
+Private kind(0 To 80) As Long
+Private memo(0 To 80) As Long
+Private playing As Boolean, paused As Boolean, finished As Boolean
+Private easyOn As Boolean, memoMode As Boolean, busy As Boolean, inited As Boolean
+Private hintCnt As Long, pauseCnt As Long, dIdx As Long
+Private accSec As Double, runStart As Date, tickAt As Date, tickOn As Boolean
+Private pc(0 To 511) As Long, bt(1 To 9) As Long
+Private peers(0 To 80, 0 To 19) As Long, units(0 To 26, 0 To 8) As Long
+Private gG(0 To 80) As Long, gR(0 To 8) As Long, gC(0 To 8) As Long, gB(0 To 8) As Long
+Private sV(0 To 80) As Long, sC(0 To 80) As Long
+Private logA() As String, logN As Long, logOn As Boolean, maxLv As Long
+
+'---------- 기본 도우미 ----------
+Private Function DiffName(ByVal i As Long) As String
+    DiffName = Choose(i, "매우 쉬움", "쉬움", "보통", "어려움", "전문가")
+End Function
+
+Private Function LvName(ByVal lv As Long) As String
+    LvName = Choose(lv, "단독 후보", "유일 위치", "네이키드 페어/포인팅/박스 라인", "X-Wing", "가정 대입")
+End Function
+
+Private Function BoxOf(ByVal i As Long) As Long
+    BoxOf = (i \ 27) * 3 + (i Mod 9) \ 3
+End Function
+
+Private Function RC(ByVal i As Long) As String
+    RC = "R" & (i \ 9 + 1) & "C" & (i Mod 9 + 1)
+End Function
+
+Private Function UName(ByVal u As Long) As String
+    If u < 9 Then
+        UName = "행 " & (u + 1)
+    ElseIf u < 18 Then
+        UName = "열 " & (u - 8)
+    Else
+        UName = "블록 " & (u - 17)
+    End If
+End Function
+
+Private Function MaskStr(ByVal m As Long) As String
+    Dim d As Long, s As String
+    For d = 1 To 9
+        If (m And bt(d)) <> 0 Then s = s & d & " "
+    Next d
+    If s = "" Then MaskStr = "없음" Else MaskStr = Trim$(s)
+End Function
+
+Private Function DigitOf(ByVal m As Long) As Long
+    Dim d As Long
+    For d = 1 To 9
+        If (m And bt(d)) <> 0 Then DigitOf = d: Exit Function
+    Next d
+End Function
+
+Private Function TimeStr(ByVal sec As Double) As String
+    Dim s As Long
+    s = CLng(sec)
+    TimeStr = Format(s \ 60, "00") & ":" & Format(s Mod 60, "00")
+End Function
+
+Private Function GetWs() As Worksheet
+    On Error Resume Next
+    Set GetWs = ThisWorkbook.Worksheets(SH_NAME)
+End Function
+
+Private Function BoardRng(ws As Worksheet) As Range
+    Set BoardRng = ws.Range(ws.Cells(R0, C0), ws.Cells(R0 + 8, C0 + 8))
+End Function
+
+Private Sub SetStatus(ws As Worksheet, ByVal s As String)
+    ws.Range("M12").Value = s
+End Sub
+
+Private Sub InitTables()
+    Dim i As Long, j As Long, n As Long, r As Long, c As Long, k As Long, u As Variant
+    Dim seen(0 To 80) As Boolean
+    If inited Then Exit Sub
+    For i = 1 To 9: bt(i) = CLng(2 ^ (i - 1)): Next i
+    For i = 0 To 511
+        n = 0
+        For j = 1 To 9
+            If (i And bt(j)) <> 0 Then n = n + 1
+        Next j
+        pc(i) = n
+    Next i
+    For i = 0 To 8
+        For k = 0 To 8
+            units(i, k) = i * 9 + k
+            units(9 + i, k) = k * 9 + i
+            units(18 + i, k) = ((i \ 3) * 3 + k \ 3) * 9 + (i Mod 3) * 3 + k Mod 3
+        Next k
+    Next i
+    For i = 0 To 80
+        Erase seen
+        r = i \ 9: c = i Mod 9: n = 0
+        For Each u In Array(r, 9 + c, 18 + (r \ 3) * 3 + c \ 3)
+            For k = 0 To 8
+                j = units(u, k)
+                If j <> i And Not seen(j) Then
+                    seen(j) = True: peers(i, n) = j: n = n + 1
+                End If
+            Next k
+        Next u
+    Next i
+    inited = True
+End Sub
+
+'---------- 해 개수 검사기 (백트래킹) ----------
+Private Sub ClearG()
+    Dim i As Long
+    For i = 0 To 8: gR(i) = 0: gC(i) = 0: gB(i) = 0: Next i
+    For i = 0 To 80: gG(i) = 0: Next i
+End Sub
+
+Private Sub LoadG(p() As Long)
+    Dim i As Long, b As Long
+    For i = 0 To 8: gR(i) = 0: gC(i) = 0: gB(i) = 0: Next i
+    For i = 0 To 80
+        gG(i) = p(i)
+        If p(i) > 0 Then
+            b = bt(p(i))
+            gR(i \ 9) = gR(i \ 9) Or b
+            gC(i Mod 9) = gC(i Mod 9) Or b
+            gB(BoxOf(i)) = gB(BoxOf(i)) Or b
+        End If
+    Next i
+End Sub
+
+Private Sub SetG(ByVal i As Long, ByVal d As Long, ByVal onOff As Boolean)
+    If onOff Then
+        gG(i) = d
+        gR(i \ 9) = gR(i \ 9) Or bt(d)
+        gC(i Mod 9) = gC(i Mod 9) Or bt(d)
+        gB(BoxOf(i)) = gB(BoxOf(i)) Or bt(d)
+    Else
+        gG(i) = 0
+        gR(i \ 9) = gR(i \ 9) And Not bt(d)
+        gC(i Mod 9) = gC(i Mod 9) And Not bt(d)
+        gB(BoxOf(i)) = gB(BoxOf(i)) And Not bt(d)
+    End If
+End Sub
+
+Private Function Cnt(ByVal lim As Long) As Long
+    Dim i As Long, best As Long, bc As Long, m As Long, n As Long, d As Long, tot As Long
+    best = -1: bc = 10
+    For i = 0 To 80
+        If gG(i) = 0 Then
+            m = 511 And Not (gR(i \ 9) Or gC(i Mod 9) Or gB(BoxOf(i)))
+            n = pc(m)
+            If n < bc Then
+                bc = n: best = i
+                If n = 0 Then Exit For
+            End If
+        End If
+    Next i
+    If best = -1 Then Cnt = 1: Exit Function
+    If bc = 0 Then Cnt = 0: Exit Function
+    m = 511 And Not (gR(best \ 9) Or gC(best Mod 9) Or gB(BoxOf(best)))
+    For d = 1 To 9
+        If (m And bt(d)) <> 0 Then
+            SetG best, d, True
+            tot = tot + Cnt(lim - tot)
+            SetG best, d, False
+            If tot >= lim Then Exit For
+        End If
+    Next d
+    Cnt = tot
+End Function
+
+Private Function FillRand() As Boolean
+    Dim i As Long, best As Long, bc As Long, m As Long, n As Long, k As Long, j As Long, t As Long, d As Long
+    Dim ord(1 To 9) As Long
+    best = -1: bc = 10
+    For i = 0 To 80
+        If gG(i) = 0 Then
+            m = 511 And Not (gR(i \ 9) Or gC(i Mod 9) Or gB(BoxOf(i)))
+            n = pc(m)
+            If n < bc Then
+                bc = n: best = i
+                If n = 0 Then Exit For
+            End If
+        End If
+    Next i
+    If best = -1 Then FillRand = True: Exit Function
+    If bc = 0 Then Exit Function
+    m = 511 And Not (gR(best \ 9) Or gC(best Mod 9) Or gB(BoxOf(best)))
+    For k = 1 To 9: ord(k) = k: Next k
+    For k = 9 To 2 Step -1
+        j = Int(Rnd * k) + 1: t = ord(k): ord(k) = ord(j): ord(j) = t
+    Next k
+    For k = 1 To 9
+        d = ord(k)
+        If (m And bt(d)) <> 0 Then
+            SetG best, d, True
+            If FillRand() Then FillRand = True: Exit Function
+            SetG best, d, False
+        End If
+    Next k
+End Function
+
+'---------- 논리 풀이기 ----------
+Private Sub AddLog(ByVal s As String)
+    logN = logN + 1
+    If logN = 1 Then ReDim logA(1 To 1) Else ReDim Preserve logA(1 To logN)
+    logA(logN) = s
+End Sub
+
+Private Sub PlaceS(ByVal i As Long, ByVal d As Long)
+    Dim k As Long, j As Long
+    sV(i) = d: sC(i) = 0
+    For k = 0 To 19
+        j = peers(i, k): sC(j) = sC(j) And Not bt(d)
+    Next k
+End Sub
+
+Private Function Elim(ByVal j As Long, ByVal d As Long) As Boolean
+    If (sC(j) And bt(d)) <> 0 Then sC(j) = sC(j) And Not bt(d): Elim = True
+End Function
+
+Private Function AllFilled() As Boolean
+    Dim i As Long
+    For i = 0 To 80
+        If sV(i) = 0 Then Exit Function
+    Next i
+    AllFilled = True
+End Function
+
+Private Function StepNaked() As Boolean
+    Dim i As Long, d As Long
+    For i = 0 To 80
+        If sV(i) = 0 Then
+            If pc(sC(i)) = 1 Then
+                d = DigitOf(sC(i))
+                If logOn Then AddLog RC(i) & "에 들어갈 수 있는 숫자가 " & d & " 하나뿐 → " & d & " 확정 (단독 후보)"
+                PlaceS i, d
+                StepNaked = True: Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Private Function StepHidden() As Boolean
+    Dim u As Long, d As Long, k As Long, j As Long, n As Long, pos As Long
+    For u = 0 To 26
+        For d = 1 To 9
+            n = 0: pos = -1
+            For k = 0 To 8
+                j = units(u, k)
+                If (sC(j) And bt(d)) <> 0 Then n = n + 1: pos = j
+            Next k
+            If n = 1 Then
+                If logOn Then AddLog UName(u) & "에서 숫자 " & d & "가 들어갈 수 있는 칸이 " & RC(pos) & " 하나뿐 → " & d & " 확정 (유일 위치)"
+                PlaceS pos, d
+                StepHidden = True: Exit Function
+            End If
+        Next d
+    Next u
+End Function
+
+Private Function StepPairs() As Boolean
+    Dim u As Long, a As Long, b As Long, k As Long, ia As Long, ib As Long, j As Long, m As Long, ch As Boolean
+    For u = 0 To 26
+        For a = 0 To 7
+            ia = units(u, a)
+            If sV(ia) = 0 Then
+                If pc(sC(ia)) = 2 Then
+                    For b = a + 1 To 8
+                        ib = units(u, b)
+                        If sC(ib) = sC(ia) Then
+                            m = sC(ia): ch = False
+                            For k = 0 To 8
+                                j = units(u, k)
+                                If j <> ia And j <> ib Then
+                                    If (sC(j) And m) <> 0 Then sC(j) = sC(j) And Not m: ch = True
+                                End If
+                            Next k
+                            If ch Then
+                                If logOn Then AddLog UName(u) & "의 " & RC(ia) & "와 " & RC(ib) & "가 후보 " & MaskStr(m) & " 두 개를 공유 → 같은 " & UName(u) & "의 다른 칸에서 제거 (네이키드 페어)"
+                                StepPairs = True: Exit Function
+                            End If
+                        End If
+                    Next b
+                End If
+            End If
+        Next a
+    Next u
+End Function
+
+Private Function StepPointing() As Boolean
+    Dim b As Long, d As Long, k As Long, j As Long, n As Long, r As Long, c As Long
+    Dim sameR As Boolean, sameC As Boolean, ch As Boolean
+    For b = 0 To 8
+        For d = 1 To 9
+            n = 0: sameR = True: sameC = True
+            For k = 0 To 8
+                j = units(18 + b, k)
+                If (sC(j) And bt(d)) <> 0 Then
+                    If n = 0 Then
+                        r = j \ 9: c = j Mod 9
+                    Else
+                        If j \ 9 <> r Then sameR = False
+                        If j Mod 9 <> c Then sameC = False
+                    End If
+                    n = n + 1
+                End If
+            Next k
+            If n >= 2 And (sameR Or sameC) Then
+                ch = False
+                For k = 0 To 8
+                    If sameR Then j = r * 9 + k Else j = k * 9 + c
+                    If BoxOf(j) <> b Then
+                        If Elim(j, d) Then ch = True
+                    End If
+                Next k
+                If ch Then
+                    If logOn Then AddLog "블록 " & (b + 1) & "에서 숫자 " & d & "가 " & IIf(sameR, "행 " & (r + 1), "열 " & (c + 1)) & "에만 가능 → 같은 " & IIf(sameR, "행", "열") & "의 다른 블록 칸에서 " & d & " 제거 (포인팅)"
+                    StepPointing = True: Exit Function
+                End If
+            End If
+        Next d
+    Next b
+End Function
+
+Private Function StepBoxLine() As Boolean
+    Dim u As Long, d As Long, k As Long, j As Long, n As Long, bx As Long
+    Dim sameB As Boolean, ch As Boolean, inLine As Boolean
+    For u = 0 To 17
+        For d = 1 To 9
+            n = 0: sameB = True
+            For k = 0 To 8
+                j = units(u, k)
+                If (sC(j) And bt(d)) <> 0 Then
+                    If n = 0 Then
+                        bx = BoxOf(j)
+                    ElseIf BoxOf(j) <> bx Then
+                        sameB = False
+                    End If
+                    n = n + 1
+                End If
+            Next k
+            If n >= 2 And sameB Then
+                ch = False
+                For k = 0 To 8
+                    j = units(18 + bx, k)
+                    inLine = (u < 9 And j \ 9 = u) Or (u >= 9 And j Mod 9 = u - 9)
+                    If Not inLine Then
+                        If Elim(j, d) Then ch = True
+                    End If
+                Next k
+                If ch Then
+                    If logOn Then AddLog UName(u) & "에서 숫자 " & d & "가 블록 " & (bx + 1) & " 안에만 가능 → 그 블록의 나머지 칸에서 " & d & " 제거 (박스 라인 축소)"
+                    StepBoxLine = True: Exit Function
+                End If
+            End If
+        Next d
+    Next u
+End Function
+
+Private Function Cell2(ByVal t As Long, ByVal ln As Long, ByVal pos As Long) As Long
+    If t = 0 Then Cell2 = ln * 9 + pos Else Cell2 = pos * 9 + ln
+End Function
+
+Private Function LineMask(ByVal t As Long, ByVal ln As Long, ByVal d As Long) As Long
+    Dim p As Long
+    For p = 0 To 8
+        If (sC(Cell2(t, ln, p)) And bt(d)) <> 0 Then LineMask = LineMask Or bt(p + 1)
+    Next p
+End Function
+
+Private Function StepXWing() As Boolean
+    Dim t As Long, d As Long, a As Long, b As Long, m As Long, pos As Long, ln As Long, ch As Boolean
+    For t = 0 To 1
+        For d = 1 To 9
+            For a = 0 To 7
+                m = LineMask(t, a, d)
+                If pc(m) = 2 Then
+                    For b = a + 1 To 8
+                        If LineMask(t, b, d) = m Then
+                            ch = False
+                            For pos = 0 To 8
+                                If (m And bt(pos + 1)) <> 0 Then
+                                    For ln = 0 To 8
+                                        If ln <> a And ln <> b Then
+                                            If Elim(Cell2(t, ln, pos), d) Then ch = True
+                                        End If
+                                    Next ln
+                                End If
+                            Next pos
+                            If ch Then
+                                If logOn Then AddLog "X-Wing: 숫자 " & d & "가 " & IIf(t = 0, "행 ", "열 ") & (a + 1) & "과 " & (b + 1) & "에서 같은 두 " & IIf(t = 0, "열", "행") & "에만 가능 → 그 두 " & IIf(t = 0, "열", "행") & "의 다른 칸에서 " & d & " 제거"
+                                StepXWing = True: Exit Function
+                            End If
+                        End If
+                    Next b
+                End If
+            Next a
+        Next d
+    Next t
+End Function
+
+Private Function StepGuess() As Boolean
+    Dim i As Long, best As Long, bc As Long, m As Long, d As Long, k As Long
+    Dim t(0 To 80) As Long
+    best = -1: bc = 10
+    For i = 0 To 80
+        If sV(i) = 0 Then
+            If pc(sC(i)) < bc Then bc = pc(sC(i)): best = i
+        End If
+    Next i
+    If best = -1 Or bc < 2 Then Exit Function
+    m = sC(best)
+    If logOn Then AddLog "논리 기법으로 더 진행할 수 없음 → 가정 대입 시작: " & RC(best) & " 후보 " & MaskStr(m)
+    For d = 1 To 9
+        If (m And bt(d)) <> 0 Then
+            For k = 0 To 80: t(k) = sV(k): Next k
+            t(best) = d
+            LoadG t
+            If Cnt(1) = 0 Then
+                If logOn Then AddLog "가정 " & RC(best) & " = " & d & " → 모순 발생, 후보 " & d & " 제거"
+                sC(best) = sC(best) And Not bt(d)
+                StepGuess = True
+            Else
+                If logOn Then AddLog "가정 " & RC(best) & " = " & d & " → 해가 존재, " & d & " 확정"
+                PlaceS best, d
+                StepGuess = True: Exit Function
+            End If
+        End If
+    Next d
+End Function
+
+Private Function LogicSolve(p() As Long, ByVal doLog As Boolean, ByVal allowGuess As Boolean) As Boolean
+    Dim i As Long, k As Long, j As Long
+    maxLv = 0: logN = 0: logOn = doLog
+    For i = 0 To 80
+        sV(i) = p(i)
+        If p(i) = 0 Then sC(i) = 511 Else sC(i) = 0
+    Next i
+    For i = 0 To 80
+        If sV(i) > 0 Then
+            For k = 0 To 19
+                j = peers(i, k): sC(j) = sC(j) And Not bt(sV(i))
+            Next k
+        End If
+    Next i
+    Do
+        If AllFilled() Then LogicSolve = True: Exit Function
+        If StepNaked() Then
+            If maxLv < 1 Then maxLv = 1
+        ElseIf StepHidden() Then
+            If maxLv < 2 Then maxLv = 2
+        ElseIf StepPairs() Then
+            If maxLv < 3 Then maxLv = 3
+        ElseIf StepPointing() Then
+            If maxLv < 3 Then maxLv = 3
+        ElseIf StepBoxLine() Then
+            If maxLv < 3 Then maxLv = 3
+        ElseIf StepXWing() Then
+            If maxLv < 4 Then maxLv = 4
+        Else
+            maxLv = 5
+            If Not allowGuess Then Exit Function
+            If Not StepGuess() Then Exit Function
+        End If
+    Loop
+End Function
+
+'---------- 문제 생성 ----------
+Private Function LevelOK(ByVal di As Long, ByVal lv As Long) As Boolean
+    Select Case di
+        Case 1: LevelOK = (lv <= 1)
+        Case 2: LevelOK = (lv <= 2)
+        Case 3: LevelOK = (lv <= 3)
+        Case 4: LevelOK = (lv <= 4)
+        Case 5: LevelOK = (lv >= 4)
+    End Select
+End Function
+
+Private Function Generate(ByVal di As Long, puz() As Long) As Long
+    Dim att As Long, i As Long, k As Long, j As Long, t As Long, v As Long
+    Dim ord(0 To 80) As Long, clues As Long, target As Long, lo As Long, hi As Long, ok As Boolean
+    lo = Choose(di, 45, 38, 30, 25, 22)
+    hi = Choose(di, 50, 44, 37, 29, 24)
+    Do
+        att = att + 1
+        ClearG
+        ok = FillRand()
+        For i = 0 To 80: ans(i) = gG(i): puz(i) = gG(i): ord(i) = i: Next i
+        For k = 80 To 1 Step -1
+            j = Int(Rnd * (k + 1)): t = ord(k): ord(k) = ord(j): ord(j) = t
+        Next k
+        target = lo + Int(Rnd * (hi - lo + 1)): clues = 81
+        For k = 0 To 80
+            If clues <= target Then Exit For
+            i = ord(k): v = puz(i): puz(i) = 0
+            LoadG puz
+            If Cnt(2) = 1 Then
+                clues = clues - 1
+            Else
+                puz(i) = v
+            End If
+        Next k
+        If clues <= hi Then
+            ok = LogicSolve(puz, False, False)
+            If LevelOK(di, maxLv) Then Generate = att: Exit Function
+        End If
+        Application.StatusBar = "문제 생성 중... 시도 " & att & "회 (" & DiffName(di) & ")"
+        DoEvents
+    Loop
+End Function
+
+'---------- 파일 ----------
+Private Sub EnsureDir()
+    On Error Resume Next
+    If Dir(DATA_DIR, vbDirectory) = "" Then MkDir DATA_DIR
+End Sub
+
+Private Sub AppendLine(ByVal fn As String, ByVal s As String)
+    Dim f As Integer
+    EnsureDir
+    On Error GoTo bad
+    f = FreeFile
+    Open DATA_DIR & fn For Append As #f
+    Print #f, s
+    Close #f
+    Exit Sub
+bad:
+    On Error Resume Next
+    Close #f
+End Sub
+
+Private Sub ShowRecords(ws As Worksheet)
+    Dim f As Integer, ln As String, a() As String, i As Long, di As Long, sc As Long, sec As Long
+    Dim bestSc(1 To 5) As Long, bestTx(1 To 5) As String, recent(0 To 4) As String, rn As Long, tx As String
+    ws.Range("B14:B30").ClearContents
+    ws.Range("B14").Value = "클리어 기록 (저장 파일에서 불러옴)"
+    ws.Range("B14").Font.Bold = True
+    On Error GoTo show
+    If Dir(DATA_DIR & REC_FILE) <> "" Then
+        f = FreeFile
+        Open DATA_DIR & REC_FILE For Input As #f
+        Do While Not EOF(f)
+            Line Input #f, ln
+            a = Split(ln, ",")
+            If UBound(a) >= 5 Then
+                sec = CLng(Val(a(2))): sc = CLng(Val(a(4)))
+                tx = a(0) & "  " & a(1) & "  " & TimeStr(sec) & "  힌트 " & a(3) & "개  " & sc & "점  " & a(5)
+                If UBound(a) >= 6 Then tx = tx & " (" & a(6) & ")"
+                If rn < 5 Then
+                    recent(rn) = tx: rn = rn + 1
+                Else
+                    For i = 0 To 3: recent(i) = recent(i + 1): Next i
+                    recent(4) = tx
+                End If
+                For di = 1 To 5
+                    If DiffName(di) = a(1) And sc > bestSc(di) Then
+                        bestSc(di) = sc
+                        bestTx(di) = sc & "점  등급 " & a(5) & "  " & TimeStr(sec) & "  힌트 " & a(3) & "개"
+                    End If
+                Next di
+            End If
+        Loop
+        Close #f
+    End If
+show:
+    On Error Resume Next
+    If f > 0 Then Close #f
+    For di = 1 To 5
+        If bestSc(di) > 0 Then tx = bestTx(di) Else tx = "기록 없음"
+        ws.Cells(14 + di, 2).Value = DiffName(di) & " 최고: " & tx
+    Next di
+    ws.Cells(20, 2).Value = "최근 기록"
+    For i = 0 To rn - 1
+        ws.Cells(21 + i, 2).Value = recent(i)
+    Next i
+End Sub
+
+'---------- 화면 그리기 ----------
+Private Function MemoText(ByVal m As Long) As String
+    Dim r As Long, c As Long, d As Long, s As String, ln As String
+    For r = 0 To 2
+        ln = ""
+        For c = 0 To 2
+            d = r * 3 + c + 1
+            If (m And bt(d)) <> 0 Then ln = ln & CStr(d) Else ln = ln & " "
+            If c < 2 Then ln = ln & " "
+        Next c
+        If r > 0 Then s = s & vbLf
+        s = s & ln
+    Next r
+    MemoText = s
+End Function
+
+Private Function CandMask(ByVal i As Long) As Long
+    Dim m As Long, k As Long, j As Long
+    m = 511
+    For k = 0 To 19
+        j = peers(i, k)
+        If cur(j) > 0 Then m = m And Not bt(cur(j))
+    Next k
+    CandMask = m
+End Function
+
+Private Function ElapsedSec() As Double
+    ElapsedSec = accSec
+    If playing And Not paused And Not finished Then ElapsedSec = accSec + (Now - runStart) * 86400#
+End Function
+
+Private Sub DrawBoard(ws As Worksheet)
+    Dim i As Long, k As Long, cl As Range, b As Range, cf(0 To 80) As Boolean
+    Set b = BoardRng(ws)
+    If paused Then
+        b.ClearContents
+        b.Interior.Color = RGB(110, 110, 110)
+        Exit Sub
+    End If
+    For i = 0 To 80
+        If cur(i) > 0 And kind(i) = 0 Then
+            For k = 0 To 19
+                If cur(peers(i, k)) = cur(i) Then cf(i) = True: Exit For
+            Next k
+        End If
+    Next i
+    For i = 0 To 80
+        Set cl = ws.Cells(R0 + i \ 9, C0 + i Mod 9)
+        cl.Font.Bold = False
+        cl.Interior.Color = RGB(255, 255, 255)
+        If cur(i) > 0 Then
+            cl.Value = cur(i)
+            cl.Font.Name = "맑은 고딕": cl.Font.Size = 20
+            Select Case kind(i)
+                Case 1: cl.Font.Color = RGB(0, 0, 0): cl.Interior.Color = RGB(228, 228, 228)
+                Case 2: cl.Font.Color = RGB(214, 110, 0)
+                Case 3: cl.Font.Color = RGB(0, 140, 70)
+                Case Else
+                    If cf(i) Then cl.Font.Color = RGB(220, 0, 0) Else cl.Font.Color = RGB(0, 70, 200)
+            End Select
+        ElseIf memo(i) > 0 Then
+            cl.Value = MemoText(memo(i))
+            cl.Font.Name = "Consolas": cl.Font.Size = 8: cl.Font.Color = RGB(110, 110, 110)
+        Else
+            cl.ClearContents
+        End If
+    Next i
+End Sub
+
+Private Function SelIdxFrom(ws As Worksheet, ByVal t As Range) As Long
+    SelIdxFrom = -1
+    If t.Cells.Count <> 1 Then Exit Function
+    If Intersect(t, BoardRng(ws)) Is Nothing Then Exit Function
+    SelIdxFrom = (t.Row - R0) * 9 + (t.Column - C0)
+End Function
+
+Private Function SelIdx(ws As Worksheet) As Long
+    SelIdx = -1
+    On Error Resume Next
+    If Not ActiveWorkbook Is ThisWorkbook Then Exit Function
+    If ActiveSheet.Name <> SH_NAME Then Exit Function
+    If TypeName(Selection) <> "Range" Then Exit Function
+    SelIdx = SelIdxFrom(ws, Selection)
+End Function
+
+Private Sub UpdateHighlight(ws As Worksheet, ByVal sel As Long)
+    Dim i As Long, v As Long, txt As String
+    If paused Then Exit Sub
+    Application.EnableEvents = False
+    BoardRng(ws).Font.Bold = False
+    If sel >= 0 Then v = cur(sel)
+    If v > 0 Then
+        For i = 0 To 80
+            If cur(i) = v Then ws.Cells(R0 + i \ 9, C0 + i Mod 9).Font.Bold = True
+        Next i
+    End If
+    txt = ""
+    If easyOn And sel >= 0 Then
+        If cur(sel) = 0 Then txt = RC(sel) & " 후보: " & MaskStr(CandMask(sel))
+    End If
+    ws.Range("M10").Value = txt
+    Application.EnableEvents = True
+End Sub
+
+Private Sub Refresh()
+    Dim ws As Worksheet
+    Set ws = GetWs()
+    If ws Is Nothing Then Exit Sub
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
+    On Error GoTo fin
+    DrawBoard ws
+    ws.Range("M5").Value = TimeStr(ElapsedSec())
+    ws.Range("M6").Value = hintCnt & "개"
+    ws.Range("M7").Value = pauseCnt & " / " & MAX_PAUSE & "회"
+    ws.Range("M8").Value = IIf(memoMode, "메모", "확정")
+    ws.Range("M9").Value = IIf(easyOn, "ON", "OFF")
+    UpdateHighlight ws, SelIdx(ws)
+fin:
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+End Sub
+
+'---------- 입력 처리 ----------
+Private Function ParseDigit(ByVal s As String) As Long
+    If Len(s) = 1 Then
+        If s Like "[1-9]" Then ParseDigit = CLng(s)
+    End If
+End Function
+
+Private Sub CleanMemo(ByVal i As Long, ByVal d As Long)
+    Dim k As Long, j As Long
+    For k = 0 To 19
+        j = peers(i, k): memo(j) = memo(j) And Not bt(d)
+    Next k
+End Sub
+
+Private Sub ApplyDigit(ByVal i As Long, ByVal d As Long)
+    If memoMode Then
+        If cur(i) = 0 Then memo(i) = memo(i) Xor bt(d)
+    Else
+        cur(i) = d: memo(i) = 0
+        CleanMemo i, d
+    End If
+End Sub
+
+Private Sub CheckClear()
+    Dim i As Long, k As Long
+    For i = 0 To 80
+        If cur(i) = 0 Then Exit Sub
+    Next i
+    For i = 0 To 80
+        For k = 0 To 19
+            If cur(peers(i, k)) = cur(i) Then Exit Sub
+        Next k
+    Next i
+    Finish False
+End Sub
+
+Public Sub Sudoku_OnChange(ByVal Sh As Object, ByVal Target As Range)
+    Dim ws As Worksheet, hit As Range, cl As Range, i As Long, s As String, d As Long
+    If Sh.Name <> SH_NAME Then Exit Sub
+    Set ws = Sh
+    Set hit = Intersect(Target, BoardRng(ws))
+    If hit Is Nothing Then Exit Sub
+    If busy Then Exit Sub
+    InitTables
+    Application.EnableEvents = False
+    On Error GoTo fin
+    If playing And Not paused And Not finished Then
+        For Each cl In hit.Cells
+            i = (cl.Row - R0) * 9 + (cl.Column - C0)
+            If kind(i) = 0 Then
+                If IsError(cl.Value) Then
+                    s = "x"
+                Else
+                    s = Trim$(CStr(cl.Value))
+                End If
+                d = ParseDigit(s)
+                If d > 0 Then
+                    ApplyDigit i, d
+                ElseIf s = "" Then
+                    If cur(i) > 0 Then cur(i) = 0 Else memo(i) = 0
+                End If
+            End If
+        Next cl
+        CheckClear
+    End If
+    Refresh
+fin:
+    Application.EnableEvents = True
+End Sub
+
+Public Sub Sudoku_OnSelect(ByVal Sh As Object, ByVal Target As Range)
+    Dim ws As Worksheet
+    If Sh.Name <> SH_NAME Then Exit Sub
+    If busy Or Not playing Or paused Then Exit Sub
+    Set ws = Sh
+    UpdateHighlight ws, SelIdxFrom(ws, Target)
+End Sub
+
+'---------- 타이머 ----------
+Private Sub ScheduleTick()
+    Sudoku_StopTick
+    tickAt = Now + TimeSerial(0, 0, 1)
+    Application.OnTime tickAt, "'" & ThisWorkbook.Name & "'!Sudoku_Tick"
+    tickOn = True
+End Sub
+
+Public Sub Sudoku_Tick()
+    Dim ws As Worksheet
+    tickOn = False
+    If Not playing Or finished Then Exit Sub
+    Set ws = GetWs()
+    If Not ws Is Nothing And Not paused Then ws.Range("M5").Value = TimeStr(ElapsedSec())
+    ScheduleTick
+End Sub
+
+Public Sub Sudoku_StopTick()
+    If Not tickOn Then Exit Sub
+    On Error Resume Next
+    Application.OnTime tickAt, "'" & ThisWorkbook.Name & "'!Sudoku_Tick", , False
+    tickOn = False
+End Sub
+
+'---------- 종료 처리 ----------
+Private Sub Finish(ByVal revealed As Boolean)
+    Dim ws As Worksheet, sec As Double, lim As Double, over As Long, pct As Long, score As Long, g As String, line As String
+    Set ws = GetWs()
+    accSec = ElapsedSec(): finished = True
+    sec = accSec
+    lim = CLng(Choose(dIdx, 8, 15, 25, 40, 60)) * 60
+    If sec > lim Then over = Int((sec - lim) / 60)
+    pct = 100 - 10 * hintCnt - over
+    If pct < 0 Then pct = 0
+    If revealed Then pct = 0
+    score = CLng(Choose(dIdx, 500, 1000, 2000, 3000, 5000)) * pct \ 100
+    Select Case pct
+        Case Is >= 90: g = "S"
+        Case Is >= 75: g = "A"
+        Case Is >= 60: g = "B"
+        Case Is >= 40: g = "C"
+        Case Else: g = "D"
+    End Select
+    line = Format(Now, "yyyy-mm-dd hh:nn") & "," & DiffName(dIdx) & "," & CLng(sec) & "," & hintCnt & "," & score & "," & g
+    If revealed Then line = line & ",정답공개"
+    AppendLine REC_FILE, line
+    Refresh
+    ws.Range("M11").Value = score & "점 / 등급 " & g
+    If revealed Then
+        SetStatus ws, "정답 공개 (0점)"
+    Else
+        SetStatus ws, "클리어! 시간 " & TimeStr(sec) & ", 힌트 " & hintCnt & "개"
+    End If
+    ShowRecords ws
+End Sub
+
+'---------- 버튼 기능 ----------
+Private Function CanPlay() As Boolean
+    Dim ws As Worksheet
+    Set ws = GetWs()
+    If ws Is Nothing Or busy Then Exit Function
+    If Not playing Or finished Then SetStatus ws, "진행 중인 게임이 없습니다": Exit Function
+    If paused Then SetStatus ws, "일시정지 중입니다": Exit Function
+    CanPlay = True
+End Function
+
+Public Sub Sudoku_New()
+    Dim ws As Worksheet, i As Long, nm As String, att As Long, lv As Long, clues As Long
+    Dim puz(0 To 80) As Long, sa As String, sp As String
+    If busy Then Exit Sub
+    InitTables
+    Set ws = GetWs()
+    If ws Is Nothing Then
+        Sudoku_Setup
+        Set ws = GetWs()
+    End If
+    nm = CStr(ws.Range("M4").Value): dIdx = 3
+    For i = 1 To 5
+        If DiffName(i) = nm Then dIdx = i
+    Next i
+    busy = True
+    Sudoku_StopTick
+    playing = False: finished = False: paused = False
+    On Error GoTo fin
+    Randomize
+    SetStatus ws, "문제 생성 중... (" & DiffName(dIdx) & ")"
+    att = Generate(dIdx, puz)
+    lv = maxLv
+    For i = 0 To 80
+        cur(i) = puz(i): memo(i) = 0
+        If puz(i) > 0 Then
+            kind(i) = 1: clues = clues + 1
+        Else
+            kind(i) = 0
+        End If
+        sa = sa & ans(i): sp = sp & puz(i)
+    Next i
+    hintCnt = 0: pauseCnt = 0: accSec = 0: runStart = Now
+    playing = True
+    ws.Range("O4:O100").ClearContents
+    ws.Range("Q4:Q1000").ClearContents
+    ws.Range("O3").Value = "힌트 로그": ws.Range("Q3").Value = "풀이 로그"
+    ws.Range("M11").Value = "-"
+    Refresh
+    ShowRecords ws
+    AppendLine TEST_FILE, Format(Now, "yyyy-mm-dd hh:nn:ss") & "," & DiffName(dIdx) & "," & clues & "," & LvName(lv) & "," & att & "," & sa & "," & sp
+    ScheduleTick
+    SetStatus ws, "시작: " & DiffName(dIdx) & ", 시작 숫자 " & clues & "개, 생성 시도 " & att & "회"
+fin:
+    busy = False
+    Application.StatusBar = False
+End Sub
+
+Public Sub Sudoku_Hint()
+    Dim ws As Worksheet, i As Long, n As Long, pick(0 To 80) As Long
+    If Not CanPlay() Then Exit Sub
+    Set ws = GetWs()
+    For i = 0 To 80
+        If kind(i) = 0 And cur(i) = 0 Then pick(n) = i: n = n + 1
+    Next i
+    If n = 0 Then SetStatus ws, "공개할 빈 칸이 없습니다": Exit Sub
+    i = pick(Int(Rnd * n))
+    cur(i) = ans(i): kind(i) = 2: memo(i) = 0
+    CleanMemo i, ans(i)
+    hintCnt = hintCnt + 1
+    ws.Cells(R0 + hintCnt - 1, 15).Value = "힌트 " & hintCnt & ": " & RC(i) & " = " & ans(i) & " (" & Format(Now, "hh:nn:ss") & ")"
+    CheckClear
+    Refresh
+    If Not finished Then SetStatus ws, "힌트 " & hintCnt & "개 사용"
+End Sub
+
+Public Sub Sudoku_MemoToggle()
+    memoMode = Not memoMode
+    Refresh
+End Sub
+
+Public Sub Sudoku_EasyToggle()
+    easyOn = Not easyOn
+    Refresh
+End Sub
+
+Public Sub Sudoku_Cancel()
+    Dim ws As Worksheet, i As Long
+    If Not CanPlay() Then Exit Sub
+    Set ws = GetWs()
+    i = SelIdx(ws)
+    If i < 0 Then SetStatus ws, "취소할 칸을 선택하세요": Exit Sub
+    If kind(i) <> 0 Or cur(i) = 0 Then SetStatus ws, "취소할 확정 숫자가 없습니다": Exit Sub
+    cur(i) = 0
+    Refresh
+    SetStatus ws, "확정 취소: " & RC(i)
+End Sub
+
+Public Sub Sudoku_Pause()
+    Dim ws As Worksheet
+    Set ws = GetWs()
+    If ws Is Nothing Or busy Then Exit Sub
+    If Not playing Or finished Then Exit Sub
+    If paused Then
+        paused = False: runStart = Now
+        Refresh
+        SetStatus ws, "진행 중"
+    Else
+        If pauseCnt >= MAX_PAUSE Then SetStatus ws, "일시정지는 " & MAX_PAUSE & "회까지 가능합니다": Exit Sub
+        accSec = ElapsedSec()
+        paused = True: pauseCnt = pauseCnt + 1
+        Refresh
+        SetStatus ws, "일시정지 중 (판이 가려짐)"
+    End If
+End Sub
+
+Public Sub Sudoku_Reveal()
+    Dim ws As Worksheet, p(0 To 80) As Long, i As Long, ok As Boolean, v() As String, n As Long
+    If Not CanPlay() Then Exit Sub
+    Set ws = GetWs()
+    busy = True
+    On Error GoTo fin
+    SetStatus ws, "정답 풀이 중..."
+    For i = 0 To 80
+        If kind(i) > 0 Then p(i) = cur(i)
+    Next i
+    ok = LogicSolve(p, True, True)
+    If Not ok Then AddLog "내부 오류: 논리 풀이를 끝내지 못해 저장된 정답으로 채움"
+    For i = 0 To 80
+        If kind(i) = 0 Then
+            If cur(i) <> ans(i) Then kind(i) = 3
+            cur(i) = ans(i): memo(i) = 0
+        End If
+    Next i
+    n = logN + 2
+    ReDim v(1 To n, 1 To 1)
+    v(1, 1) = "시작 숫자와 힌트만으로 풀이 시작 (" & DiffName(dIdx) & ")"
+    For i = 1 To logN: v(i + 1, 1) = i & ". " & logA(i): Next i
+    v(n, 1) = "필요한 최고 기법: " & LvName(maxLv)
+    ws.Range("Q4:Q1000").ClearContents
+    ws.Range("Q3").Value = "풀이 로그"
+    ws.Range("Q4").Resize(n, 1).Value = v
+    busy = False
+    Finish True
+fin:
+    busy = False
+End Sub
+
+'---------- 초기 설정 (처음 한 번 실행) ----------
+Private Sub AddBtn(ws As Worksheet, ByVal txt As String, ByVal macro As String, ByVal x As Single, ByVal y As Single)
+    Dim s As Shape
+    Set s = ws.Shapes.AddShape(msoShapeRoundedRectangle, x, y, 96, 26)
+    s.Fill.ForeColor.RGB = RGB(52, 94, 160)
+    s.Line.Visible = msoFalse
+    s.TextFrame2.TextRange.Text = txt
+    s.TextFrame2.TextRange.Font.Size = 10
+    s.TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    s.OnAction = "'" & ThisWorkbook.Name & "'!" & macro
+End Sub
+
+Public Sub Sudoku_Setup()
+    Dim ws As Worksheet, i As Long, br As Long, bcol As Long, x As Single, y As Single
+    InitTables
+    Set ws = GetWs()
+    If ws Is Nothing Then
+        Set ws = ThisWorkbook.Worksheets.Add
+        ws.Name = SH_NAME
+    End If
+    ws.Activate
+    Application.EnableEvents = False
+    ws.Cells.Clear
+    On Error Resume Next
+    ws.Cells.Validation.Delete
+    On Error GoTo 0
+    For i = ws.Shapes.Count To 1 Step -1: ws.Shapes(i).Delete: Next i
+    ws.Cells.Font.Name = "맑은 고딕": ws.Cells.Font.Size = 10
+    ActiveWindow.DisplayGridlines = False
+    ws.Columns("A").ColumnWidth = 2
+    ws.Columns("B:J").ColumnWidth = 7.5
+    ws.Columns("K").ColumnWidth = 3
+    ws.Columns("L").ColumnWidth = 14
+    ws.Columns("M").ColumnWidth = 26
+    ws.Columns("N").ColumnWidth = 3
+    ws.Columns("O").ColumnWidth = 30
+    ws.Columns("P").ColumnWidth = 3
+    ws.Columns("Q").ColumnWidth = 80
+    With BoardRng(ws)
+        .RowHeight = 40
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .WrapText = True
+        .Borders.LineStyle = xlContinuous
+        .Borders.Weight = xlThin
+    End With
+    For br = 0 To 2
+        For bcol = 0 To 2
+            ws.Range(ws.Cells(R0 + br * 3, C0 + bcol * 3), ws.Cells(R0 + br * 3 + 2, C0 + bcol * 3 + 2)).BorderAround xlContinuous, xlThick
+        Next bcol
+    Next br
+    BoardRng(ws).BorderAround xlContinuous, xlThick
+    ws.Range("B1").Value = "스도쿠": ws.Range("B1").Font.Size = 18: ws.Range("B1").Font.Bold = True
+    ws.Range("B2").Value = "숫자 입력 = 확정 / Delete = 확정 취소 또는 메모 지우기 / 메모 모드에서 숫자 입력 = 메모 켜기와 끄기"
+    ws.Range("B2").Font.Size = 9
+    ws.Range("L3").Value = "정보": ws.Range("L3").Font.Bold = True
+    ws.Range("O3").Value = "힌트 로그": ws.Range("O3").Font.Bold = True
+    ws.Range("Q3").Value = "풀이 로그": ws.Range("Q3").Font.Bold = True
+    ws.Range("L4").Value = "난이도"
+    ws.Range("L5").Value = "경과 시간"
+    ws.Range("L6").Value = "힌트 사용"
+    ws.Range("L7").Value = "일시정지"
+    ws.Range("L8").Value = "입력 모드"
+    ws.Range("L9").Value = "이지모드"
+    ws.Range("L10").Value = "후보"
+    ws.Range("L11").Value = "점수 / 등급"
+    ws.Range("L12").Value = "상태"
+    ws.Range("M5:M12").NumberFormat = "@"
+    ws.Range("M4").Value = "보통"
+    ws.Range("M4").Interior.Color = RGB(255, 245, 200)
+    With ws.Range("M4").Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="매우 쉬움,쉬움,보통,어려움,전문가"
+    End With
+    ws.Range("M5").Value = "00:00"
+    ws.Range("M6").Value = "0개"
+    ws.Range("M7").Value = "0 / " & MAX_PAUSE & "회"
+    ws.Range("M8").Value = "확정"
+    ws.Range("M9").Value = "OFF"
+    ws.Range("M11").Value = "-"
+    ws.Range("M12").Value = "난이도를 고르고 새 게임을 누르세요"
+    x = ws.Range("L14").Left: y = ws.Range("L14").Top
+    AddBtn ws, "새 게임", "Sudoku_New", x, y
+    AddBtn ws, "힌트", "Sudoku_Hint", x + 102, y
+    AddBtn ws, "메모 모드", "Sudoku_MemoToggle", x, y + 32
+    AddBtn ws, "이지모드", "Sudoku_EasyToggle", x + 102, y + 32
+    AddBtn ws, "일시정지/재개", "Sudoku_Pause", x, y + 64
+    AddBtn ws, "확정 취소", "Sudoku_Cancel", x + 102, y + 64
+    AddBtn ws, "정답 공개", "Sudoku_Reveal", x, y + 96
+    playing = False: paused = False: finished = False: busy = False
+    easyOn = False: memoMode = False
+    ShowRecords ws
+    Application.EnableEvents = True
+    ws.Range("M4").Select
+End Sub
+
+'==================== [2] ThisWorkbook 코드 창에 붙여 넣기 ====================
+Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
+    Sudoku_OnChange Sh, Target
+End Sub
+
+Private Sub Workbook_SheetSelectionChange(ByVal Sh As Object, ByVal Target As Range)
+    Sudoku_OnSelect Sh, Target
+End Sub
+
+Private Sub Workbook_BeforeClose(Cancel As Boolean)
+    Sudoku_StopTick
+End Sub
