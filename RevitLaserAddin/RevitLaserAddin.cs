@@ -30,6 +30,7 @@ using LaserCore;
 
 using LGrid = LaserCore.Grid;
 using LCell = LaserCore.Cell;
+using CellType = LaserCore.CellType;
 using WTextBox = System.Windows.Controls.TextBox;
 using WTextBlock = System.Windows.Controls.TextBlock;
 using WButton = System.Windows.Controls.Button;
