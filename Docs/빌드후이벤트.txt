@@ -1,0 +1,10 @@
+[RevitLaserAddin 프로젝트 -> 속성 -> 빌드 이벤트 -> 빌드 후 이벤트 명령줄]
+(Revit을 종료한 상태에서 빌드)
+
+xcopy /Y /I "$(TargetDir)*.dll" "%APPDATA%\Autodesk\Revit\Addins\2023\"
+xcopy /Y /I "$(TargetDir)*.pdb" "%APPDATA%\Autodesk\Revit\Addins\2023\"
+copy /Y "$(ProjectDir)RevitLaserPuzzle.addin" "%APPDATA%\Autodesk\Revit\Addins\2023\"
+
+[확인]
+- 탐색기 주소창에 %APPDATA%\Autodesk\Revit\Addins\2023 입력
+- RevitLaserAddin.dll, RevitLaserPuzzle.dll, RevitLaserPuzzle.addin 이 폴더 바로 아래에 있어야 함
