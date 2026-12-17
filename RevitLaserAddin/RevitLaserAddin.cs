@@ -4,6 +4,7 @@
 // 참조: RevitAPI.dll, RevitAPIUI.dll (로컬 복사 False), PresentationCore, PresentationFramework, WindowsBase, System.Xaml,
 //       프로젝트 참조 RevitLaserPuzzle (LaserCore)
 // 포함: App(리본) + StartCommand + GameHost(ExternalEvent, 게임 문서, 평면 뷰 클릭 입력) + KeyHook(키보드 후킹) + GameWindow(모델리스 WPF 창)
+// 그래픽(DirectContext3D)은 같은 폴더의 LaserGraphics.cs (LaserDirectServer, LaserScene) 사용
 
 using System;
 using System.Collections.Concurrent;
@@ -58,12 +59,14 @@ namespace RevitLaserAddin
                 Assembly.GetExecutingAssembly().Location, typeof(StartCommand).FullName);
             pbd.ToolTip = "레이저 반사 퍼즐 게임 시작";
             panel.AddItem(pbd);
+            try { LaserDirectServer.Register(); } catch (Exception) { }
             return Result.Succeeded;
         }
 
         public Result OnShutdown(UIControlledApplication application)
         {
             GameHost.Shutdown();
+            try { LaserDirectServer.Unregister(); } catch (Exception) { }
             return Result.Succeeded;
         }
     }
@@ -125,6 +128,9 @@ namespace RevitLaserAddin
         private static bool running;
         private static bool pickActive;
         private static int pickErrors;
+        private static bool refreshPending;
+        private static bool watch3d;          // 3D 뷰 관람 중에는 클릭 입력과 평면 뷰 자동 복귀를 중단
+        private static bool pickIdle;         // 클릭 입력 루프가 3D 관람 때문에 멈춘 상태
 
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -138,6 +144,10 @@ namespace RevitLaserAddin
         public static Result Start(UIApplication app)
         {
             uiApp = app;
+            if (LaserDirectServer.Instance == null)
+            {
+                try { LaserDirectServer.Register(); } catch (Exception) { }
+            }
             if (window != null)
             {
                 window.Activate();
@@ -185,6 +195,58 @@ namespace RevitLaserAddin
             InterruptPick();
             KeyHook.Uninstall();
             window = null;
+            watch3d = false;
+            pickIdle = false;
+            LaserScene.ClearAll();
+            RequestRefresh();
+        }
+
+        // 화면 다시 그리기 요청 (DirectContext3D 갱신용). 짧은 시간에 여러 번 호출되어도 한 번만 처리
+        public static void RequestRefresh()
+        {
+            if (handler == null || refreshPending) return;
+            refreshPending = true;
+            Request(delegate (UIApplication app)
+            {
+                refreshPending = false;
+                try
+                {
+                    UIDocument ud = app.ActiveUIDocument;
+                    if (ud != null) ud.RefreshActiveView();
+                }
+                catch (Exception) { }
+            });
+        }
+
+        public static void ShowPlan(UIApplication app, int floor, int sx, int sy)
+        {
+            watch3d = false;
+            ActivateFloor(app, floor, sx, sy, true);
+            if (running && pickIdle)
+            {
+                pickIdle = false;
+                handler.Enqueue(PickOnce);
+            }
+        }
+
+        public static void Show3D(UIApplication app, int sx, int sy, int sz)
+        {
+            UIDocument uidoc = app.ActiveUIDocument;
+            if (uidoc == null || gameDoc == null) return;
+            if (!string.Equals(uidoc.Document.PathName, gameDocPath, StringComparison.OrdinalIgnoreCase)) return;
+
+            View3D v3 = new FilteredElementCollector(gameDoc).OfClass(typeof(View3D)).Cast<View3D>()
+                .FirstOrDefault(v => !v.IsTemplate && v.Name == "LP_3D");
+            if (v3 == null) return;
+
+            watch3d = true;
+            if (uidoc.ActiveView.Id.IntegerValue != v3.Id.IntegerValue) uidoc.ActiveView = v3;
+            foreach (UIView uv in uidoc.GetOpenUIViews())
+            {
+                if (uv.ViewId.IntegerValue != v3.Id.IntegerValue) continue;
+                uv.ZoomAndCenterRectangle(new XYZ(-CellFt, -CellFt, -CellFt),
+                    new XYZ((sx + 1) * CellFt, (sy + 1) * CellFt, (sz + 1) * CellFt));
+            }
         }
 
         public static void Shutdown()
@@ -236,6 +298,7 @@ namespace RevitLaserAddin
         private static void PickOnce(UIApplication app)
         {
             if (!running || window == null) return;
+            if (watch3d) { pickIdle = true; return; }
 
             UIDocument uidoc = app.ActiveUIDocument;
             if (uidoc == null || !string.Equals(uidoc.Document.PathName, gameDocPath, StringComparison.OrdinalIgnoreCase))
@@ -317,6 +380,7 @@ namespace RevitLaserAddin
                     if (vp != null)
                     {
                         try { vp.Name = "LP_Plan_F" + (z + 1); } catch (Exception) { }
+                        try { vp.DisplayStyle = DisplayStyle.Shading; } catch (Exception) { }
                         try
                         {
                             PlanViewRange vr = vp.GetViewRange();
@@ -341,6 +405,10 @@ namespace RevitLaserAddin
                     v3 = View3D.CreateIsometric(doc, type3d.Id);
                     try { v3.Name = "LP_3D"; } catch (Exception) { }
                 }
+                if (v3 != null)
+                {
+                    try { v3.DisplayStyle = DisplayStyle.Shading; } catch (Exception) { }
+                }
 
                 t.Commit();
             }
@@ -356,12 +424,14 @@ namespace RevitLaserAddin
         public static void PrepareStage(UIApplication app, int floors, int sx, int sy, int floor)
         {
             if (gameDoc == null) return;
+            watch3d = false;
             BuildFloors(gameDoc, floors);
             ActivateFloor(app, floor, sx, sy, sx > 0);
         }
 
         public static void ActivateFloor(UIApplication app, int floor, int sx, int sy, bool fit)
         {
+            if (watch3d) return;
             UIDocument uidoc = app.ActiveUIDocument;
             if (uidoc == null || gameDoc == null) return;
             if (!string.Equals(uidoc.Document.PathName, gameDocPath, StringComparison.OrdinalIgnoreCase)) return;
@@ -495,6 +565,10 @@ namespace RevitLaserAddin
         private LaserResult lastBeam;
         private bool busy;
         private CancellationTokenSource cts;
+        private bool objDirty = true;
+        private bool beamDone;
+        private double beamFrac;
+        private DispatcherTimer beamTimer;
 
         private readonly WTextBox stageBox;
         private readonly WTextBox boardBox;
@@ -576,6 +650,8 @@ namespace RevitLaserAddin
             buttons.Children.Add(MakeButton("도구: 벽 제거 (3)", delegate { SetTool(2); }));
             buttons.Children.Add(MakeButton("층 ▲", delegate { ChangeFloor(1); }));
             buttons.Children.Add(MakeButton("층 ▼", delegate { ChangeFloor(-1); }));
+            buttons.Children.Add(MakeButton("평면 뷰", delegate { ShowPlanView(); }));
+            buttons.Children.Add(MakeButton("3D 뷰", delegate { Show3DView(); }));
             buttons.Children.Add(MakeButton("나가기", delegate { Close(); }));
             root.Children.Add(buttons);
 
@@ -607,6 +683,7 @@ namespace RevitLaserAddin
             Closed += delegate
             {
                 timer.Stop();
+                if (beamTimer != null) beamTimer.Stop();
                 if (cts != null) cts.Cancel();
                 KeyHook.OnKeyDown = null;
                 GameHost.OnWindowClosed();
@@ -665,6 +742,9 @@ namespace RevitLaserAddin
                 stage != null ? stage.Title : "-", session.TurnsUsed, session.TurnLimit, session.ChancesLeft, session.UndoLeft,
                 cursor.Z + 1, session.Board.SizeZ, cursor.X, cursor.Y, ToolName(tool), mirrorOri,
                 session.ElapsedSeconds, session.State);
+            LaserDirectServer gs = LaserDirectServer.Instance;
+            statusText.Text += " | 그래픽 " + (gs == null ? "미등록" : "렌더 " + gs.RenderCount + "회")
+                + ((gs != null && gs.LastError.Length > 0) ? " 오류: " + gs.LastError : "");
 
             int targets = session.Puzzle.Targets != null ? session.Puzzle.Targets.Count : 1;
             missionText.Text = "미션: " + string.Join(" / ", MissionText.Describe(session.Puzzle.Mission, targets).ToArray());
@@ -729,7 +809,75 @@ namespace RevitLaserAddin
         private void RefreshAll()
         {
             RefreshStatus();
-            if (session != null) boardBox.Text = RenderBoard();
+            if (session != null)
+            {
+                boardBox.Text = RenderBoard();
+                UpdateScene();
+            }
+        }
+
+        // ---------- 그래픽 (DirectContext3D) ----------
+
+        private void UpdateScene()
+        {
+            if (session == null) return;
+            if (objDirty)
+            {
+                LaserScene.BuildObjects(session.Board, beamDone ? lastBeam : null);
+                objDirty = false;
+            }
+            LaserScene.BuildCursor(session.Board, cursor, tool, mirrorOri);
+            GameHost.RequestRefresh();
+        }
+
+        private void StopBeam()
+        {
+            if (beamTimer != null) beamTimer.Stop();
+            beamDone = false;
+            lastBeam = null;
+            LaserScene.ClearBeam();
+        }
+
+        private void StartBeamAnim()
+        {
+            beamFrac = 0.0;
+            beamDone = false;
+            if (beamTimer == null)
+            {
+                beamTimer = new DispatcherTimer();
+                beamTimer.Interval = TimeSpan.FromMilliseconds(70);
+                beamTimer.Tick += delegate { BeamTick(); };
+            }
+            beamTimer.Start();
+        }
+
+        private void BeamTick()
+        {
+            if (session == null || lastBeam == null) { beamTimer.Stop(); return; }
+            beamFrac += 0.09;
+            if (beamFrac >= 1.0)
+            {
+                beamFrac = 1.0;
+                beamTimer.Stop();
+                beamDone = true;
+                objDirty = true;
+            }
+            LaserScene.BuildBeam(session.Board, lastBeam, beamFrac);
+            RefreshAll();
+        }
+
+        private void ShowPlanView()
+        {
+            if (session == null) return;
+            int fl = cursor.Z, sx = session.Board.SizeX, sy = session.Board.SizeY;
+            GameHost.Request(delegate (UIApplication app) { GameHost.ShowPlan(app, fl, sx, sy); });
+        }
+
+        private void Show3DView()
+        {
+            if (session == null) return;
+            int sx = session.Board.SizeX, sy = session.Board.SizeY, sz = session.Board.SizeZ;
+            GameHost.Request(delegate (UIApplication app) { GameHost.Show3D(app, sx, sy, sz); });
         }
 
         // ---------- 스테이지 ----------
@@ -786,10 +934,13 @@ namespace RevitLaserAddin
             session = new GameSession(p, st);
             store.SubmitPlay(st.Id);
             SafeSave();
-            lastBeam = null;
+            StopBeam();
             mirrorOri = 0;
             tool = 0;
             cursor = p.Emitters.Count > 0 ? p.Emitters[0] : new Int3(0, 0, 0);
+            LaserScene.SetActiveFloor(cursor.Z);
+            LaserScene.BuildStage(session.Board);
+            objDirty = true;
 
             int fl = p.Floors, sx = p.Grid.SizeX, sy = p.Grid.SizeY, floor = cursor.Z;
             GameHost.Request(delegate (UIApplication app) { GameHost.PrepareStage(app, fl, sx, sy, floor); });
@@ -867,6 +1018,7 @@ namespace RevitLaserAddin
             int nz = Math.Max(0, Math.Min(session.Board.SizeZ - 1, cursor.Z + d));
             if (nz == cursor.Z) return;
             cursor = new Int3(cursor.X, cursor.Y, nz);
+            LaserScene.SetActiveFloor(nz);
             int sx = session.Board.SizeX, sy = session.Board.SizeY;
             GameHost.Request(delegate (UIApplication app) { GameHost.ActivateFloor(app, nz, sx, sy, false); });
             RefreshAll();
@@ -915,6 +1067,11 @@ namespace RevitLaserAddin
             else r = session.TryRemoveWall(cursor);
 
             if (r != ActionResult.Ok) Log(ResultText(r));
+            else
+            {
+                StopBeam();
+                objDirty = true;
+            }
             RefreshAll();
         }
 
@@ -922,6 +1079,11 @@ namespace RevitLaserAddin
         {
             if (session == null) return;
             if (!session.TryUndo()) Log("되돌릴 수 없습니다.");
+            else
+            {
+                StopBeam();
+                objDirty = true;
+            }
             RefreshAll();
         }
 
@@ -931,6 +1093,8 @@ namespace RevitLaserAddin
             FireReport rep = session.Fire();
             if (rep == null) return;
             lastBeam = rep.Beam;
+            objDirty = true;
+            StartBeamAnim();
 
             switch (rep.Outcome)
             {
