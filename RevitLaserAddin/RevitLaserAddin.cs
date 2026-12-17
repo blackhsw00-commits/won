@@ -157,9 +157,9 @@ namespace RevitLaserAddin
             if (!string.IsNullOrEmpty(tpl) && File.Exists(tpl)) doc = rapp.NewProjectDocument(tpl);
             else doc = rapp.NewProjectDocument(UnitSystem.Metric);
 
-            string dir = Path.Combine(Path.GetTempPath(), "RevitLaserPuzzle");
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "RevitLaserPuzzle");
             Directory.CreateDirectory(dir);
-            string path = Path.Combine(dir, "LaserPuzzle_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".rvt");
+            string path = System.IO.Path.Combine(dir, "LaserPuzzle_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".rvt");
             doc.SaveAs(path);
             doc.Close(false);
 
